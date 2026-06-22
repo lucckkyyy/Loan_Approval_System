@@ -1,136 +1,113 @@
-# 2-Stage Loan Approval & Valuation System
-
-A two-stage machine learning system that mirrors how a real bank evaluates loan
-applications: first decide **whether** to approve, then — only for approved
-applicants — decide **how much** to lend.
-
-```
-Applicant data
-      │
-      ▼
-┌─────────────────┐
-│  Stage 1         │   Logistic Regression
-│  Approve/Reject  │   trained on ALL applicants
-└────────┬─────────┘
-         │ approved?
-    ┌────┴────┐
-    │ yes     │ no
-    ▼         ▼
-┌─────────────────┐   ┌──────────┐
-│  Stage 2         │   │ Rejected │
-│  Loan Amount      │   │ (stop)   │
-│  Linear Regression│   └──────────┘
-│  trained ONLY on │
-│  approved subset │
-└─────────────────┘
-```
-
-## Why two stages instead of one
-
-A single model predicting "loan amount, or 0 if rejected" conflates two different
-questions with two different answers spaces (binary decision vs. continuous dollar
-amount) and forces one algorithm to be good at both. Splitting them lets each stage
-use the model best suited to its problem, and — more importantly — makes a real
-modeling issue **explicit instead of hidden**: see below.
-
-## The core decision: selection bias in Stage 2
-
-`approved_amount` only exists for applicants who were actually approved — there is
-no ground truth for "what would this rejected applicant have received." Training
-Stage 2 on the approved subset means:
-
-- Its R² / MAE describe accuracy **conditional on passing Stage 1**, not for the
-  general applicant population.
-- This is the practical version of the textbook "Heckman selection" problem in
-  econometrics — handled here by being explicit about the subset rather than
-  trying to correct for it statistically (a reasonable simplification for a
-  portfolio project; a production system at a real bank would likely go further).
-
-This is the one thing about this project worth being able to explain unprompted.
-
-## Models
-
-| Stage | Problem | Model | Why |
-|-------|---------|-------|-----|
-| 1 | Approve / Reject | Logistic Regression | Coefficients map directly to log-odds — defensible feature importance, not a black box |
-| 2 | Loan Amount | Linear Regression | Coefficients are dollars-per-std-dev once features are scaled — directly interpretable |
-
-Both stages deliberately favor interpretability over raw accuracy. A gradient-boosted
-model would likely score higher on both stages' metrics, but the tradeoff was chosen
-on purpose: every prediction this system makes can be explained in plain English by
-pointing at a coefficient, which matters more for a lending decision than a few
-points of accuracy.
-
-## Results (on synthetic test set, see Data section)
-
-**Stage 1 (Logistic Regression):**
-- Accuracy: 0.757 · ROC AUC: 0.831 · F1: 0.743
-- Top driver: `credit_score` (positive), `has_existing_default` and
-  `debt_to_income` (negative) — matches domain intuition.
-
-**Stage 2 (Linear Regression, approved subset only):**
-- R²: 0.94 · MAE: ~$713 · RMSE: ~$958
-- Top driver: `requested_amount` (mechanically caps the ceiling), then `income`.
-
-## Data
-
-Real loan datasets (e.g. LendingClub) require Kaggle access and are large/messy.
-Instead, `data/generate_dataset.py` generates a **synthetic dataset with
-deliberately realistic feature relationships** baked in (credit score, income, and
-debt-to-income ratio drive approval probability via a logistic function; approved
-amount scales with applicant strength and is capped by requested amount). This is a
-standard technique for portfolio projects, and it has a real advantage: you can
-explain *exactly* how the ground-truth relationships were constructed, not just
-the model fit on top of them.
-
+# 🏦 2-Stage Loan Approval & Valuation System
+ 
+## 📘 Building a Two-Stage ML Pipeline That Mirrors Real Bank Decisions
+ 
+I built this to explore a question that's more subtle than it looks: how does a
+bank actually decide *both* whether to approve a loan *and* how much to lend?
+Most tutorial projects treat this as one prediction. I wanted to model it as
+two separate decisions — because that's what it actually is, and because doing
+it wrong (training one model on the wrong population) is a realistic mistake
+worth understanding deeply rather than avoiding by accident.
+ 
+The result is a system where Stage 1 decides approve/reject on the full
+applicant population, and Stage 2 — running only for approved applicants —
+predicts the loan amount. The interesting part isn't the code, it's the
+decision underneath it: Stage 2 can *only* be trained on people who were
+approved, since there's no ground-truth amount for someone who was rejected.
+That's a selection bias problem, and handling it explicitly (rather than
+ignoring it) was the actual goal of this project.
+ 
+---
+ 
+## 🧠 Skills I Developed
+ 
+### **Two-Stage Model Architecture**
+- Designing a pipeline where Stage 2 is conditionally gated on Stage 1's output,
+  both at training time and at inference time
+- Understanding *why* a single combined model (predict amount, or 0 if rejected)
+  is the wrong framing for this problem
+- Recognizing selection bias as a real, common issue — not a bug, a property of
+  the data — and choosing to make it explicit in the code rather than hide it
+  behind a silent NaN
+### **Interpretable Modeling Tradeoffs**
+- Choosing Logistic Regression and Linear Regression over higher-accuracy
+  black-box alternatives (Random Forest, Gradient Boosting) specifically because
+  every prediction needs to be explainable by pointing at a coefficient
+- Reading log-odds coefficients from Stage 1 and translating them into plain-English
+  statements about what drives approval
+- Understanding what's lost in that tradeoff: a tree-based model would likely
+  score higher on raw accuracy, but at the cost of explainability
+### **sklearn Pipeline Design**
+- Building a shared `ColumnTransformer` preprocessing pipeline (scaling +
+  one-hot encoding) reused identically across both stages
+- Structuring the project so models are trained offline and the Streamlit app
+  only loads frozen `.pkl` files — never retrains inside a web request
+- Writing an EDA notebook *before* the modeling code, so every architectural
+  decision (class weighting, the hard ceiling on loan amount) is backed by a
+  chart, not a guess
+### **Streamlit App Development**
+- Building a form-based UI with grouped inputs and conditional result rendering
+- Surfacing model internals (approval probability, why Stage 2 didn't run for
+  rejected applicants) directly in the UI instead of hiding them
+- Clipping model output to real-world constraints (a bank never lends more than
+  requested or a negative amount) post-prediction
+---
+ 
+## ⚡ What I Built
+ 
+- Synthetic loan applicant dataset with deliberately realistic, explainable
+  feature relationships (no black-box data — every correlation is documented)
+- Stage 1: Logistic Regression approval classifier, trained on the full population
+- Stage 2: Linear Regression amount predictor, trained only on the approved subset
+- Shared preprocessing pipeline (scaling + encoding) used identically by both stages
+- EDA notebook documenting the analysis that drove every modeling decision
+- Streamlit app chaining both stages end-to-end with model-internals explanation
+- YAML-driven config — no hardcoded paths or parameters in the modeling code
+---
+ 
+## 🛠️ Tech Stack
+ 
+| Layer | Technology |
+|---|---|
+| Modeling | scikit-learn (Logistic Regression, Linear Regression) |
+| Preprocessing | ColumnTransformer (StandardScaler + OneHotEncoder) |
+| Config | PyYAML |
+| Frontend | Streamlit |
+| Analysis | Jupyter, pandas, matplotlib, seaborn |
+ 
+---
+ 
+## 🚀 Run It
+ 
 ```bash
-python data/generate_dataset.py   # regenerates data/loan_applications.csv
-```
-
-## Project structure
-
-```
-loan-approval-system/
-├── config/config.yaml          # all settings — paths, features, model params
-├── data/
-│   ├── generate_dataset.py     # synthetic data generator
-│   └── loan_applications.csv   # generated dataset
-├── notebooks/
-│   └── 01_eda_and_experimentation.ipynb
-├── src/
-│   ├── config_loader.py        # YAML -> dict
-│   ├── data_loader.py          # CSV loading + train/test split
-│   ├── preprocessing.py        # scaling + one-hot encoding pipeline
-│   ├── train_stage1.py         # approval classifier
-│   ├── train_stage2.py         # amount regressor (approved subset only)
-│   └── predict.py              # chains both stages for inference
-├── models/                      # trained .pkl files (gitignored, regenerate locally)
-├── app.py                       # Streamlit UI
-└── requirements.txt
-```
-
-## Running it
-
-```bash
+git clone https://github.com/lucckkyyy/Loan_Approval_System.git
+cd Loan_Approval_System
 pip install -r requirements.txt
-
-# 1. Generate the dataset
+ 
+# Generate the dataset
 python data/generate_dataset.py
-
-# 2. Train both stages (prints metrics + top coefficients)
+ 
+# Train both stages (prints metrics + coefficients)
 python -m src.train_stage1
 python -m src.train_stage2
-
-# 3. Launch the app
+ 
+# Launch the app
 streamlit run app.py
 ```
-
-## Honest limitations
-
-- Synthetic data, not real loan records — the relationships are realistic by
-  construction, but a real dataset would have messier, noisier, less linear
-  patterns than what's baked in here.
-- Linear models were chosen for interpretability over maximum accuracy — a
-  gradient-boosted model would likely outperform both stages on raw metrics.
-- Stage 2's selection bias is acknowledged, not statistically corrected (no
-  Heckman two-step correction or inverse-probability weighting applied).
+ 
+---
+ 
+## 🚀 The Learning Outcome
+ 
+The real lesson from this project wasn't a library or a framework — it was
+realizing that Stage 2's accuracy claims only hold *conditional on already
+being approved*. That's an easy thing to get wrong silently (just train on
+whatever rows have a non-null target and never think about it again), and an
+easy thing to explain well once you've actually sat with why it's true. Linear
+models were a deliberate choice too: trading a few points of accuracy for the
+ability to point at a real coefficient and say exactly what it means turned
+out to matter more here than squeezing out marginal performance gains.
+ 
+---
+ 
+*Author: Aryan Rajguru*
